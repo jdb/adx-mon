@@ -206,6 +206,33 @@ func TestRequestTransformer_TransformTimeSeries_DynamicLabeler(t *testing.T) {
 	require.Equal(t, "eastus", region)
 }
 
+func TestRequestTransformer_TransformTimeSeries_StaticLabelReplacesDynamicLabel(t *testing.T) {
+	f := &transform.RequestTransformer{
+		AddLabels:      map[string]string{"environment": "production"},
+		DynamicLabeler: newFakeDynamicLabeler(map[string]string{"environment": "maintenance", "zone": "1"}),
+	}
+	ts := &prompb.TimeSeries{Labels: []*prompb.Label{{Name: []byte("__name__"), Value: []byte("cpu")}}}
+
+	res := f.TransformTimeSeries(ts)
+
+	require.Equal(t, []string{"__name__=cpu", "environment=production", "zone=1"}, labelStrings(res.Labels))
+}
+
+func TestRequestTransformer_WalkLabels_StaticLabelReplacesDynamicLabel(t *testing.T) {
+	f := &transform.RequestTransformer{
+		AddLabels:      map[string]string{"environment": "production"},
+		DynamicLabeler: newFakeDynamicLabeler(map[string]string{"environment": "maintenance", "zone": "1"}),
+	}
+	ts := &prompb.TimeSeries{Labels: []*prompb.Label{{Name: []byte("__name__"), Value: []byte("cpu")}}}
+
+	var walked []string
+	f.WalkLabels(&prompb.WriteRequest{}, ts, func(name, value []byte) {
+		walked = append(walked, string(name)+"="+string(value))
+	})
+
+	require.ElementsMatch(t, []string{"__name__=cpu", "environment=production", "zone=1"}, walked)
+}
+
 func TestRequestTransformer_TransformWriteRequest_DynamicLabeler(t *testing.T) {
 	dl := newFakeDynamicLabeler(map[string]string{"dyn": "value"})
 
@@ -911,6 +938,15 @@ func mustFindLabelValue(t *testing.T, labels []*prompb.Label, key string) string
 	value, found := findLabelValue(labels, key)
 	require.True(t, found, "label %q not found", key)
 	return value
+}
+
+// labelStrings returns the labels as name=value strings, in order.
+func labelStrings(labels []*prompb.Label) []string {
+	strs := make([]string, 0, len(labels))
+	for _, l := range labels {
+		strs = append(strs, string(l.Name)+"="+string(l.Value))
+	}
+	return strs
 }
 
 func effectiveLabelNames(request *prompb.WriteRequest, series *prompb.TimeSeries) []string {

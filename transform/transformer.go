@@ -184,7 +184,16 @@ func (f *RequestTransformer) TransformTimeSeries(v *prompb.TimeSeries) *prompb.T
 	f.init()
 	f.filterTimeSeries(v)
 	if f.DynamicLabeler != nil {
+		n := len(v.Labels)
 		f.DynamicLabeler.AppendPromLabels(v)
+		// Keep only the dynamic labels that no static label replaces, so that a name a static label replaces is added once.
+		for _, l := range v.Labels[n:] {
+			if !f.isStaticLabel(l.Name) {
+				v.Labels[n] = l
+				n++
+			}
+		}
+		v.Labels = v.Labels[:n]
 	}
 	for _, ll := range f.addLabels {
 		v.AppendLabel(ll.Name, ll.Value)
@@ -263,10 +272,8 @@ func (f *RequestTransformer) commonLabels(existing []*prompb.Label) []*prompb.La
 
 	if f.DynamicLabeler != nil {
 		f.DynamicLabeler.WalkLabels(func(name, value []byte) {
-			for _, label := range f.addLabels {
-				if bytes.Equal(name, label.Name) {
-					return
-				}
+			if f.isStaticLabel(name) {
+				return
 			}
 			labels = append(labels, &prompb.Label{
 				Name:  bytes.Clone(name),
@@ -324,11 +331,26 @@ func (f *RequestTransformer) WalkLabels(req *prompb.WriteRequest, v *prompb.Time
 		callback(l.Name, l.Value)
 	}
 	if f.DynamicLabeler != nil {
-		f.DynamicLabeler.WalkLabels(callback)
+		f.DynamicLabeler.WalkLabels(func(name, value []byte) {
+			// A static label replaces a dynamic label of the same name.
+			if !f.isStaticLabel(name) {
+				callback(name, value)
+			}
+		})
 	}
 	for _, ll := range f.addLabels {
 		callback(ll.Name, ll.Value)
 	}
+}
+
+// isStaticLabel reports whether name is the name of a label in AddLabels.
+func (f *RequestTransformer) isStaticLabel(name []byte) bool {
+	for _, label := range f.addLabels {
+		if bytes.Equal(label.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // ShouldDropUntransformedMetric reports whether a raw time series should be
