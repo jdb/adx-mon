@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Azure/adx-mon/collector/logs/types"
+	"github.com/Azure/adx-mon/pkg/prompb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -15,7 +16,7 @@ func TestFromConfigClonesMaps(t *testing.T) {
 		"ann": "dest_ann",
 	}
 
-	labeler := FromConfig(&KubeNode{}, &DynamicLabelerConfig{
+	labeler := FromConfig(&KubeNode{}, nil, &DynamicLabelerConfig{
 		KubernetesNodeLabels:      labels,
 		KubernetesNodeAnnotations: annotations,
 	})
@@ -52,7 +53,7 @@ func TestDynamicLabelerWalkAndAppend(t *testing.T) {
 		},
 	}
 
-	labeler := FromConfig(kubeNode, cfg)
+	labeler := FromConfig(kubeNode, nil, cfg)
 
 	got := make(map[string]string)
 	labeler.WalkLabels(func(key, value []byte) {
@@ -95,7 +96,7 @@ func TestDynamicLabelerSetResourceValues(t *testing.T) {
 		},
 	}
 
-	labeler := FromConfig(kubeNode, cfg)
+	labeler := FromConfig(kubeNode, nil, cfg)
 
 	log := types.NewLog()
 	labeler.SetResourceValues(log)
@@ -120,14 +121,87 @@ func TestDynamicLabelerSetResourceValues(t *testing.T) {
 }
 
 func TestDynamicLabelerSetResourceValuesNoNode(t *testing.T) {
-	labeler := FromConfig(nil, &DynamicLabelerConfig{
+	labeler := FromConfig(nil, nil, &DynamicLabelerConfig{
 		KubernetesNodeLabels: map[string]string{
 			"src": "dest",
 		},
+		FileLabels:         map[string]string{"environment": "environment"},
+		FileOverrideStatic: map[string]bool{"environment": true},
 	})
 
 	log := types.NewLog()
 	labeler.SetResourceValues(log)
+	labeler.SetOverrideResourceValues(log)
 
+	require.Equal(t, 0, log.ResourceLen())
+	_, ok := labeler.OverrideLabelValue([]byte("environment"))
+	require.False(t, ok)
+}
+
+func TestDynamicLabelerFileLabels(t *testing.T) {
+	file := &FileMetadata{}
+	file.labels.Store(&map[string]string{"environment": "maintenance", "unmapped": "value"})
+	labeler := FromConfig(nil, file, &DynamicLabelerConfig{
+		FileLabels: map[string]string{
+			"environment": "environment",
+			"missing":     "team",
+		},
+	})
+
+	got := make(map[string]string)
+	labeler.WalkLabels(func(key, value []byte) {
+		got[string(key)] = string(value)
+	})
+	require.Equal(t, map[string]string{"environment": "maintenance", "team": ""}, got)
+
+	var names []string
+	for _, name := range labeler.AppendLabelNamesBytes(nil) {
+		names = append(names, string(name))
+	}
+	require.ElementsMatch(t, []string{"environment", "team"}, names)
+
+	ts := &prompb.TimeSeries{}
+	labeler.AppendPromLabels(ts)
+	appended := make(map[string]string)
+	for _, l := range ts.Labels {
+		appended[string(l.Name)] = string(l.Value)
+	}
+	require.Equal(t, got, appended)
+
+	log := types.NewLog()
+	labeler.SetResourceValues(log)
+	require.Equal(t, 2, log.ResourceLen())
+	val, ok := log.GetResourceValue("environment")
+	require.True(t, ok)
+	require.Equal(t, "maintenance", val)
+}
+
+func TestDynamicLabelerFileOverrides(t *testing.T) {
+	file := &FileMetadata{}
+	labeler := FromConfig(nil, file, &DynamicLabelerConfig{
+		FileLabels:         map[string]string{"environment": "environment", "team": "team"},
+		FileOverrideStatic: map[string]bool{"environment": true},
+	})
+
+	file.labels.Store(&map[string]string{"environment": "maintenance", "team": "storage"})
+	value, ok := labeler.OverrideLabelValue([]byte("environment"))
+	require.True(t, ok)
+	require.Equal(t, "maintenance", value)
+	_, ok = labeler.OverrideLabelValue([]byte("team"))
+	require.False(t, ok, "team does not override static labels")
+
+	log := types.NewLog()
+	labeler.SetOverrideResourceValues(log)
+	require.Equal(t, 1, log.ResourceLen())
+	val, _ := log.GetResourceValue("environment")
+	require.Equal(t, "maintenance", val)
+
+	// An empty value does not override static labels.
+	file.labels.Store(&map[string]string{"environment": "", "team": "storage"})
+	_, ok = labeler.OverrideLabelValue([]byte("environment"))
+	require.False(t, ok)
+
+	log = types.NewLog()
+	labeler.SetOverrideResourceValues(log)
 	require.Equal(t, 0, log.ResourceLen())
 }

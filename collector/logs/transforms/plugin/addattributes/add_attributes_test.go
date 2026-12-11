@@ -260,6 +260,31 @@ func TestAddAttributesTransform_TransformWithDynamicLabelerOnly(t *testing.T) {
 	require.Equal(t, "value", val)
 }
 
+func TestAddAttributesTransform_TransformWithOverrideLabeler(t *testing.T) {
+	// environment takes precedence over the static value while its value is not empty; zone never does.
+	for _, tc := range []struct{ environment, want string }{
+		{environment: "maintenance", want: "maintenance"},
+		{environment: "", want: "production"},
+	} {
+		transformer := NewTransform(Config{
+			ResourceValues: map[string]string{"environment": "production", "zone": "static"},
+			DynamicLabeler: &stubOverrideLogLabeler{
+				stubLogLabeler: stubLogLabeler{values: map[string]string{"environment": tc.environment, "zone": "1"}},
+				overrides:      map[string]bool{"environment": true},
+			},
+		})
+
+		log := types.NewLog()
+		_, err := transformer.Transform(context.Background(), &types.LogBatch{Logs: []*types.Log{log}})
+		require.NoError(t, err)
+
+		val, _ := log.GetResourceValue("environment")
+		require.Equal(t, tc.want, val)
+		val, _ = log.GetResourceValue("zone")
+		require.Equal(t, "static", val)
+	}
+}
+
 type stubLogLabeler struct {
 	values    map[string]string
 	callCount int
@@ -269,5 +294,20 @@ func (s *stubLogLabeler) SetResourceValues(log *types.Log) {
 	s.callCount++
 	for k, v := range s.values {
 		log.SetResourceValue(k, v)
+	}
+}
+
+// stubOverrideLogLabeler is a stubLogLabeler whose values named in overrides take precedence over static values
+// while they are not empty.
+type stubOverrideLogLabeler struct {
+	stubLogLabeler
+	overrides map[string]bool
+}
+
+func (s *stubOverrideLogLabeler) SetOverrideResourceValues(log *types.Log) {
+	for k, v := range s.values {
+		if s.overrides[k] && v != "" {
+			log.SetResourceValue(k, v)
+		}
 	}
 }

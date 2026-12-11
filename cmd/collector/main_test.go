@@ -2,6 +2,7 @@ package main
 
 import (
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -27,15 +28,26 @@ func TestMainFunction_Config(t *testing.T) {
 // Ensure that the value returned from newLogLabeler is nil when assigned to the interface type metadata.LogLabeler.
 // Needed to avoid segfaults.
 func TestNewLogLabelerNilKubeNode(t *testing.T) {
-	var labeler metadata.LogLabeler = newLogLabeler(nil)
+	var labeler metadata.LogLabeler = newLogLabeler(nil, nil)
 	require.Nil(t, labeler)
 }
 
 // Ensure that the value returned from newLogLabeler is nil when assigned to the interface type metadata.LogLabeler.
 // Needed to avoid segfaults.
 func TestNewMetricLabelerNilKubeNode(t *testing.T) {
-	var labeler metadata.MetricLabeler = newMetricLabeler(nil)
+	var labeler metadata.MetricLabeler = newMetricLabeler(nil, nil)
 	require.Nil(t, labeler)
+}
+
+// A collector without a node watcher, such as a single replica Deployment, still adds the labels of a watched file.
+func TestNewLabelersWithoutKubeNode(t *testing.T) {
+	file := metadata.NewFileMetadata(filepath.Join(t.TempDir(), "labels.json"), 0)
+	cfg := &config.AddMetadataLabels{File: &config.AddMetadataFile{Labels: map[string]string{"environment": "environment"}}}
+
+	require.NotNil(t, newLogLabeler(nil, file, cfg))
+	labeler := newMetricLabeler(nil, file, cfg)
+	require.NotNil(t, labeler)
+	require.Equal(t, [][]byte{[]byte("environment")}, labeler.AppendLabelNamesBytes(nil))
 }
 
 func TestStaticScrapeTargets(t *testing.T) {

@@ -167,6 +167,12 @@ func realMain(ctx *cli.Context) error {
 		kubeNode = metadata.NewKubeNode(client, hostname)
 	}
 
+	var metadataFile *metadata.FileMetadata
+	if cfg.MetadataWatch != nil && cfg.MetadataWatch.File != nil {
+		watch := cfg.MetadataWatch.File
+		metadataFile = metadata.NewFileMetadata(watch.Path, time.Duration(watch.PollInterval)*time.Second)
+	}
+
 	var endpoint string
 	if cfg.Endpoint != "" {
 		endpoint = cfg.Endpoint
@@ -308,7 +314,7 @@ func realMain(ctx *cli.Context) error {
 			RemoteClients:             remoteClients,
 		}
 
-		scraperOpts.DynamicLabeler = newMetricLabeler(kubeNode, cfg.AddMetadataLabels, cfg.PrometheusScrape.AddMetadataLabels)
+		scraperOpts.DynamicLabeler = newMetricLabeler(kubeNode, metadataFile, cfg.AddMetadataLabels, cfg.PrometheusScrape.AddMetadataLabels)
 	}
 
 	// Add the global add attributes to the log config
@@ -355,6 +361,7 @@ func realMain(ctx *cli.Context) error {
 		Endpoint:               endpoint,
 		StorageBackend:         backend,
 		KubeNode:               kubeNode,
+		MetadataFile:           metadataFile,
 		DisableGzip:            cfg.DisableGzip,
 		LiftLabels:             sortedLiftedLabels,
 		AddAttributes:          addAttributes,
@@ -472,7 +479,7 @@ func realMain(ctx *cli.Context) error {
 			Path:           v.Path,
 			RequestTimeout: requestTimeout,
 			MetricOpts: collector.MetricsHandlerOpts{
-				DynamicLabeler:           newMetricLabeler(kubeNode, cfg.AddMetadataLabels, v.AddMetadataLabels),
+				DynamicLabeler:           newMetricLabeler(kubeNode, metadataFile, cfg.AddMetadataLabels, v.AddMetadataLabels),
 				AddLabels:                addLabels,
 				DropMetrics:              dropMetrics,
 				DropLabels:               dropLabels,
@@ -573,7 +580,7 @@ func realMain(ctx *cli.Context) error {
 			RequestTimeout: requestTimeout,
 			MetricOpts: collector.MetricsHandlerOpts{
 				DefaultDropMetrics:       defaultDropMetrics,
-				DynamicLabeler:           newMetricLabeler(kubeNode, cfg.AddMetadataLabels, v.AddMetadataLabels),
+				DynamicLabeler:           newMetricLabeler(kubeNode, metadataFile, cfg.AddMetadataLabels, v.AddMetadataLabels),
 				AddLabels:                addLabels,
 				DropMetrics:              dropMetrics,
 				DropLabels:               dropLabels,
@@ -605,7 +612,7 @@ func realMain(ctx *cli.Context) error {
 				}
 			}
 
-			dynamicLabeler := newLogLabeler(kubeNode, cfg.AddMetadataLabels, v.AddMetadataLabels)
+			dynamicLabeler := newLogLabeler(kubeNode, metadataFile, cfg.AddMetadataLabels, v.AddMetadataLabels)
 
 			if len(addAttributes) > 0 || dynamicLabeler != nil {
 				transformers = append(transformers, addattributes.NewTransform(addattributes.Config{
@@ -716,7 +723,7 @@ func realMain(ctx *cli.Context) error {
 				transformers = append(transformers, transform)
 			}
 
-			dynamicLabeler := newLogLabeler(kubeNode, cfg.AddMetadataLabels, v.AddMetadataLabels)
+			dynamicLabeler := newLogLabeler(kubeNode, metadataFile, cfg.AddMetadataLabels, v.AddMetadataLabels)
 
 			if len(addAttributes) > 0 || dynamicLabeler != nil {
 				transformers = append(transformers, addattributes.NewTransform(addattributes.Config{
@@ -785,7 +792,7 @@ func realMain(ctx *cli.Context) error {
 					}
 					transformers = append(transformers, transform)
 				}
-				dynamicLabeler := newLogLabeler(kubeNode, cfg.AddMetadataLabels, v.AddMetadataLabels)
+				dynamicLabeler := newLogLabeler(kubeNode, metadataFile, cfg.AddMetadataLabels, v.AddMetadataLabels)
 				attributeTransform := addattributes.NewTransform(addattributes.Config{
 					ResourceValues: addAttributes,
 					DynamicLabeler: dynamicLabeler,
@@ -846,7 +853,7 @@ func realMain(ctx *cli.Context) error {
 					transformers = append(transformers, transform)
 				}
 
-				dynamicLabeler := newLogLabeler(kubeNode, cfg.AddMetadataLabels, v.AddMetadataLabels)
+				dynamicLabeler := newLogLabeler(kubeNode, metadataFile, cfg.AddMetadataLabels, v.AddMetadataLabels)
 
 				if len(addAttributes) > 0 || dynamicLabeler != nil {
 					transformers = append(transformers, addattributes.NewTransform(addattributes.Config{
@@ -959,38 +966,31 @@ func mergeMaps(labels ...map[string]string) map[string]string {
 	return m
 }
 
-func newLogLabeler(kubeNode *metadata.KubeNode, configs ...*config.AddMetadataLabels) metadata.LogLabeler {
-	if kubeNode == nil {
-		return nil
+func newLogLabeler(kubeNode *metadata.KubeNode, file *metadata.FileMetadata, configs ...*config.AddMetadataLabels) metadata.LogLabeler {
+	if labeler := newDynamicLabeler(kubeNode, file, configs...); labeler != nil {
+		return labeler
 	}
-
-	merged := config.MergeAddMetadataLabels(configs...)
-	if merged == nil {
-		return nil
-	}
-
-	if len(merged.KubernetesNodeLabels) == 0 && len(merged.KubernetesNodeAnnotations) == 0 {
-		return nil
-	}
-
-	return metadata.FromConfig(kubeNode, merged)
+	return nil
 }
 
-func newMetricLabeler(kubeNode *metadata.KubeNode, configs ...*config.AddMetadataLabels) metadata.MetricLabeler {
-	if kubeNode == nil {
-		return nil
+func newMetricLabeler(kubeNode *metadata.KubeNode, file *metadata.FileMetadata, configs ...*config.AddMetadataLabels) metadata.MetricLabeler {
+	if labeler := newDynamicLabeler(kubeNode, file, configs...); labeler != nil {
+		return labeler
 	}
+	return nil
+}
 
+// newDynamicLabeler builds a labeler from the watched metadata sources that have labels mapped, or returns nil when
+// there are none.  Either source may be watched without the other.
+func newDynamicLabeler(kubeNode *metadata.KubeNode, file *metadata.FileMetadata, configs ...*config.AddMetadataLabels) *metadata.DynamicLabeler {
 	merged := config.MergeAddMetadataLabels(configs...)
-	if merged == nil {
+	nodeMapped := kubeNode != nil && (len(merged.KubernetesNodeLabels) > 0 || len(merged.KubernetesNodeAnnotations) > 0)
+	fileMapped := file != nil && len(merged.FileLabels) > 0
+	if !nodeMapped && !fileMapped {
 		return nil
 	}
 
-	if len(merged.KubernetesNodeLabels) == 0 && len(merged.KubernetesNodeAnnotations) == 0 {
-		return nil
-	}
-
-	return metadata.FromConfig(kubeNode, merged)
+	return metadata.FromConfig(kubeNode, file, merged)
 }
 
 func getKubeClient(kubeConfig string) (*kubernetes.Clientset, error) {

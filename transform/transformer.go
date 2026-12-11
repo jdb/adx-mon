@@ -31,7 +31,8 @@ type RequestTransformer struct {
 	DropMetrics []*regexp.Regexp
 
 	// AddLabels is a map of static label names to label values that will be added to all metrics.
-	// AddLabels takes precedence over any existing labels with the same name or any dynamic labels.
+	// AddLabels takes precedence over any existing labels with the same name or any dynamic labels, except a dynamic
+	// label that metadata.OverrideMetricLabeler reports to override it.
 	AddLabels map[string]string
 
 	// addLabels is the static slice of the labels to add to each TimeSeries. Dynamic labels are walked/added with DynamicLabeler.
@@ -49,6 +50,9 @@ type RequestTransformer struct {
 
 	// DynamicLabeler is an optional labeler that adds dynamic labels from metadata sources.
 	DynamicLabeler metadata.MetricLabeler
+
+	// overrideLabeler is DynamicLabeler when it implements metadata.OverrideMetricLabeler.
+	overrideLabeler metadata.OverrideMetricLabeler
 
 	initOnce sync.Once
 }
@@ -80,6 +84,7 @@ func (f *RequestTransformer) init() {
 		if f.DynamicLabeler != nil {
 			f.addLabelsKeys = f.DynamicLabeler.AppendLabelNamesBytes(f.addLabelsKeys)
 		}
+		f.overrideLabeler, _ = f.DynamicLabeler.(metadata.OverrideMetricLabeler)
 
 		labelFilter := &prompb.LabelFilter{
 			Keep: append([][]byte(nil), f.addLabelsKeys...),
@@ -196,7 +201,11 @@ func (f *RequestTransformer) TransformTimeSeries(v *prompb.TimeSeries) *prompb.T
 		v.Labels = v.Labels[:n]
 	}
 	for _, ll := range f.addLabels {
-		v.AppendLabel(ll.Name, ll.Value)
+		value := ll.Value
+		if override, ok := f.overrideLabelValue(ll.Name); ok {
+			value = []byte(override)
+		}
+		v.AppendLabel(ll.Name, value)
 	}
 
 	prompb.Sort(v.Labels)
@@ -282,7 +291,13 @@ func (f *RequestTransformer) commonLabels(existing []*prompb.Label) []*prompb.La
 		})
 	}
 
-	labels = append(labels, f.addLabels...)
+	for _, label := range f.addLabels {
+		// The static labels are shared, so an overridden value gets a label of its own.
+		if value, ok := f.overrideLabelValue(label.Name); ok {
+			label = &prompb.Label{Name: label.Name, Value: []byte(value)}
+		}
+		labels = append(labels, label)
+	}
 	prompb.Sort(labels)
 	return labels
 }
@@ -339,7 +354,11 @@ func (f *RequestTransformer) WalkLabels(req *prompb.WriteRequest, v *prompb.Time
 		})
 	}
 	for _, ll := range f.addLabels {
-		callback(ll.Name, ll.Value)
+		value := ll.Value
+		if override, ok := f.overrideLabelValue(ll.Name); ok {
+			value = []byte(override)
+		}
+		callback(ll.Name, value)
 	}
 }
 
@@ -351,6 +370,14 @@ func (f *RequestTransformer) isStaticLabel(name []byte) bool {
 		}
 	}
 	return false
+}
+
+// overrideLabelValue returns the value of the dynamic label that overrides the static label named name, if any.
+func (f *RequestTransformer) overrideLabelValue(name []byte) (string, bool) {
+	if f.overrideLabeler == nil {
+		return "", false
+	}
+	return f.overrideLabeler.OverrideLabelValue(name)
 }
 
 // ShouldDropUntransformedMetric reports whether a raw time series should be

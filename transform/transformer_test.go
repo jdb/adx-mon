@@ -233,6 +233,46 @@ func TestRequestTransformer_WalkLabels_StaticLabelReplacesDynamicLabel(t *testin
 	require.ElementsMatch(t, []string{"__name__=cpu", "environment=production", "zone=1"}, walked)
 }
 
+func TestRequestTransformer_OverrideLabeler(t *testing.T) {
+	// environment takes precedence over the static label while its value is not empty; zone never does.
+	for _, tc := range []struct {
+		environment string
+		want        []string
+	}{
+		{environment: "maintenance", want: []string{"__name__=cpu", "environment=maintenance", "zone=static"}},
+		{environment: "", want: []string{"__name__=cpu", "environment=production", "zone=static"}},
+	} {
+		newTransformer := func() *transform.RequestTransformer {
+			return &transform.RequestTransformer{
+				AddLabels: map[string]string{"environment": "production", "zone": "static"},
+				DynamicLabeler: &fakeOverrideLabeler{
+					fakeDynamicLabeler: newFakeDynamicLabeler(map[string]string{"environment": tc.environment, "zone": "1"}),
+					overrides:          map[string]bool{"environment": true},
+				},
+			}
+		}
+		newSeries := func() *prompb.TimeSeries {
+			return &prompb.TimeSeries{Labels: []*prompb.Label{{Name: []byte("__name__"), Value: []byte("cpu")}}}
+		}
+
+		series := newTransformer().TransformTimeSeries(newSeries())
+		require.Equal(t, tc.want, labelStrings(series.Labels))
+
+		var walked []string
+		newTransformer().WalkLabels(&prompb.WriteRequest{}, newSeries(), func(name, value []byte) {
+			walked = append(walked, string(name)+"="+string(value))
+		})
+		require.ElementsMatch(t, tc.want, walked)
+
+		req := newTransformer().TransformWriteRequestWithCommonLabels(&prompb.WriteRequest{Timeseries: []*prompb.TimeSeries{newSeries()}})
+		var effective []string
+		for label := range req.Labels(req.Timeseries[0]) {
+			effective = append(effective, string(label.Name)+"="+string(label.Value))
+		}
+		require.Equal(t, tc.want, effective)
+	}
+}
+
 func TestRequestTransformer_TransformWriteRequest_DynamicLabeler(t *testing.T) {
 	dl := newFakeDynamicLabeler(map[string]string{"dyn": "value"})
 
@@ -922,6 +962,18 @@ func (f *fakeDynamicLabeler) AppendPromLabels(ts *prompb.TimeSeries) {
 	for k, v := range f.labels {
 		ts.AppendLabel([]byte(k), []byte(v))
 	}
+}
+
+// fakeOverrideLabeler is a fakeDynamicLabeler whose labels named in overrides take precedence over static labels
+// while their value is not empty.
+type fakeOverrideLabeler struct {
+	*fakeDynamicLabeler
+	overrides map[string]bool
+}
+
+func (f *fakeOverrideLabeler) OverrideLabelValue(name []byte) (string, bool) {
+	value := f.labels[string(name)]
+	return value, f.overrides[string(name)] && value != ""
 }
 
 func findLabelValue(labels []*prompb.Label, key string) (string, bool) {

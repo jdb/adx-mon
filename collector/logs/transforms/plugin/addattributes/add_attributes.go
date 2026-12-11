@@ -14,14 +14,17 @@ type Config struct {
 }
 
 type Transform struct {
-	resourceValues map[string]string
-	dynamicLabeler metadata.LogLabeler
+	resourceValues  map[string]string
+	dynamicLabeler  metadata.LogLabeler
+	overrideLabeler metadata.OverrideLogLabeler
 }
 
 func NewTransform(config Config) *Transform {
+	overrideLabeler, _ := config.DynamicLabeler.(metadata.OverrideLogLabeler)
 	return &Transform{
-		resourceValues: config.ResourceValues,
-		dynamicLabeler: config.DynamicLabeler,
+		resourceValues:  config.ResourceValues,
+		dynamicLabeler:  config.DynamicLabeler,
+		overrideLabeler: overrideLabeler,
 	}
 }
 
@@ -49,6 +52,11 @@ func (t *Transform) Transform(ctx context.Context, batch *types.LogBatch) (*type
 
 		for key, value := range t.resourceValues {
 			log.SetResourceValue(key, value)
+		}
+
+		// Sources that override static values take precedence over the values set above.
+		if t.overrideLabeler != nil {
+			t.overrideLabeler.SetOverrideResourceValues(log)
 		}
 	}
 	return batch, nil

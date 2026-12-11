@@ -121,6 +121,9 @@ type ServiceOpts struct {
 
 	KubeNode *metadata.KubeNode
 
+	// MetadataFile watches a file of labels (optional).
+	MetadataFile *metadata.FileMetadata
+
 	// PodInformer is the pod informer used for discovery (optional)
 	PodInformer k8s.PodInformerInterface
 
@@ -412,6 +415,10 @@ func NewService(opts *ServiceOpts) (*Service, error) {
 	workerSvcs := []service.Component{}
 	if opts.KubeNode != nil {
 		workerSvcs = append(workerSvcs, opts.KubeNode)
+	}
+	// Opened before the log sources below, so that the first log already has the file's labels.
+	if opts.MetadataFile != nil {
+		workerSvcs = append(workerSvcs, opts.MetadataFile)
 	}
 
 	for _, handlerOpts := range opts.PromMetricsHandlers {
