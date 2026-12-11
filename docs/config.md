@@ -833,6 +833,44 @@ Configure Prometheus scrape to expose zone and instance details with names tailo
   [metadata-watch.kubernetes-node]
 
 ```
+### File Metadata Watching
+
+Watch a file of labels that can change while the collector runs, for example a file projected from a ConfigMap, and add its values as labels to all metrics and logs without restarting the collector. Requires both metadata-watch and add-metadata-labels sections to be configured. The file watcher does not use the Kubernetes API, so it also works when the collector runs without a node watcher, for example as a Deployment.
+
+The file holds one JSON object whose values are all strings, for example `{"environment": "maintenance"}`. An empty object is valid; any other content is invalid, such as `null`, a `null` value, a name that occurs twice, text after the object, content that is not UTF-8, or a name or value that holds the replacement character U+FFFD, as written or as decoded from an escape such as `\ufffd` or half of a surrogate pair. Keys that `labels` does not map are ignored, and a mapped key that is absent from the file adds an empty value. The collector reads the file once when it starts, without waiting, and then every `poll-interval` seconds, by its path, so mount a ConfigMap as a directory: a `subPath` mount does not receive updates. A poll skips content that has not changed since the last read. While the file is missing, unreadable, not a regular file, larger than 64 KiB, or invalid, the labels mapped from it are empty, except that a poll which finds changed content that is too large or invalid keeps the current labels until it reads the file once more 50 ms later, since a writer may be replacing it. The read at start is not repeated, so replace the file atomically, by a rename, as a mounted ConfigMap does.
+
+The static entries are the `add-labels` and `add-attributes` entries that a source already adds to its own metrics or logs; watching a file does not change which entries a source adds. A static entry takes precedence over a label from the file with the same name. With `override-static = true`, a non-empty value from the file takes precedence over it instead, and an empty or absent value leaves the static value in place. In this example, the `environment` label of metrics is `production` until the file sets another value.
+
+Destination label names must be lower case: `lift-resources` only lifts lower case resource keys from logs. `lift-labels` matches metric labels regardless of case. A destination must not be `__name__`, which a series keeps for its own name, or start with `adxmon_`, the prefix of the collector's own labels, such as `adxmon_database`, which routes metrics to their database. A destination must not also be mapped from another key of the file or from a node label or annotation. Where keys of the file are mapped, no destination, node ones included, may contain `$(`, since the collector replaces `$(HOSTNAME)` and `$(HOSTIP)` only after checking the config.
+
+The gauge `adxmon_collector_metadata_file_enabled` is 1 while the file is watched, and `adxmon_collector_metadata_file_labels` counts the keys read from it.
+
+```toml
+# Global Key/value pairs of labels to add to all metrics.
+[add-labels]
+  environment = 'production'
+
+# Optional configuration for watching dynamic metadata to add to logs and metrics.
+[metadata-watch]
+  # Defines a watcher for a file of labels that may change while the collector runs, consumed by add-metadata-labels
+  [metadata-watch.file]
+    # Path of a file holding one JSON object whose values are all strings, such as {"environment": "maintenance"}. The file is read by its path at every poll, so a file in a mounted ConfigMap directory is followed.
+    path = '/etc/adx-mon/metadata/labels.json'
+    # How often to read the file, in seconds. Defaults to 15.
+    poll-interval = 15
+
+# Optional global configuration for adding dynamic metadata as labels to all logs and metrics.
+[add-metadata-labels]
+  # Configures the keys of the watched file to add as labels
+  [add-metadata-labels.file]
+    # When true, a non-empty value from the file takes precedence over a static add-labels or add-attributes entry of the same name that the source already adds to its metrics or logs. Otherwise that static entry takes precedence.
+    override-static = true
+
+    # Mapping of keys in the file to destination label key names. Destination names must be lower case, since lift-resources only finds lower case keys in logs. A destination must not be __name__ or start with adxmon_, and must not also be mapped from another key of the file or from a node label or annotation. Where keys of the file are mapped, no destination, node ones included, may contain $(.
+    [add-metadata-labels.file.labels]
+      environment = 'environment'
+
+```
 
 ## Exporters
 Exporters are used to send telemetry to external systems in parallel with data sent to Azure Data Explorer. Exporters are per-source type (e.g. Metrics, Logs). Exporters are defined under the top level configuration key `[exporters]` within a key representing the exporter type (e.g. `[exporters.otlp-metric-export]`). They are referenced by their configured `name` in the relevant telemetry collection section.

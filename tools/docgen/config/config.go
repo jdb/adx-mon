@@ -569,6 +569,29 @@ func getContents() Contents {
 					},
 				},
 			},
+			{
+				Title:       "File Metadata Watching",
+				Description: FileMetadataDescription,
+				Config: &config.Config{
+					AddLabels: map[string]string{
+						"environment": "production",
+					},
+					MetadataWatch: &config.MetadataWatch{
+						File: &config.MetadataWatchFile{
+							Path:         "/etc/adx-mon/metadata/labels.json",
+							PollInterval: 15,
+						},
+					},
+					AddMetadataLabels: &config.AddMetadataLabels{
+						File: &config.AddMetadataFile{
+							Labels: map[string]string{
+								"environment": "environment",
+							},
+							OverrideStatic: true,
+						},
+					},
+				},
+			},
 		},
 		ExporterSections: []Section{
 			{
@@ -702,6 +725,12 @@ var KubeletDiscoveryDescription = "The kubelet-discovery configuration enables p
 	" This method of discovery is useful in large cluster scenarios where minimizing API server load is important. When the `[kubelet-discovery]` block exists, [Prometheus Scrape](#prometheus-scrape) and [Host Log](#host-log) will utilize this mechanism to discover pods.\n\n" +
 	"!!! tip\n\n" +
 	"    Kubelet polling can prevent discovery of short-lived pods that are created and deleted between polling intervals. Consider reducing the `poll-interval` if this is a concern, or have these components send logs and metrics directly to collector via [Prometheus Remote Write](#prometheus-remote-write), [Otel Metrics](#otel-metrics), or [Otel Log](#otel-log).\n\n"
+
+var FileMetadataDescription = "Watch a file of labels that can change while the collector runs, for example a file projected from a ConfigMap, and add its values as labels to all metrics and logs without restarting the collector. Requires both metadata-watch and add-metadata-labels sections to be configured. The file watcher does not use the Kubernetes API, so it also works when the collector runs without a node watcher, for example as a Deployment.\n\n" +
+	"The file holds one JSON object whose values are all strings, for example `{\"environment\": \"maintenance\"}`. An empty object is valid; any other content is invalid, such as `null`, a `null` value, a name that occurs twice, text after the object, content that is not UTF-8, or a name or value that holds the replacement character U+FFFD, as written or as decoded from an escape such as `\\ufffd` or half of a surrogate pair. Keys that `labels` does not map are ignored, and a mapped key that is absent from the file adds an empty value. The collector reads the file once when it starts, without waiting, and then every `poll-interval` seconds, by its path, so mount a ConfigMap as a directory: a `subPath` mount does not receive updates. A poll skips content that has not changed since the last read. While the file is missing, unreadable, not a regular file, larger than 64 KiB, or invalid, the labels mapped from it are empty, except that a poll which finds changed content that is too large or invalid keeps the current labels until it reads the file once more 50 ms later, since a writer may be replacing it. The read at start is not repeated, so replace the file atomically, by a rename, as a mounted ConfigMap does.\n\n" +
+	"The static entries are the `add-labels` and `add-attributes` entries that a source already adds to its own metrics or logs; watching a file does not change which entries a source adds. A static entry takes precedence over a label from the file with the same name. With `override-static = true`, a non-empty value from the file takes precedence over it instead, and an empty or absent value leaves the static value in place. In this example, the `environment` label of metrics is `production` until the file sets another value.\n\n" +
+	"Destination label names must be lower case: `lift-resources` only lifts lower case resource keys from logs. `lift-labels` matches metric labels regardless of case. A destination must not be `__name__`, which a series keeps for its own name, or start with `adxmon_`, the prefix of the collector's own labels, such as `adxmon_database`, which routes metrics to their database. A destination must not also be mapped from another key of the file or from a node label or annotation. Where keys of the file are mapped, no destination, node ones included, may contain `$(`, since the collector replaces `$(HOSTNAME)` and `$(HOSTIP)` only after checking the config.\n\n" +
+	"The gauge `adxmon_collector_metadata_file_enabled` is 1 while the file is watched, and `adxmon_collector_metadata_file_labels` counts the keys read from it."
 
 var MetricExporterDescription = "\n" +
 	"Metrics currently support exporting to [OpenTelemetry OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) endpoints with `otlp-metric-exporter`. The exporter can be configured to drop metrics by default, and only keep metrics that match a regex or have a specific label and value.\n\n" +
